@@ -1,6 +1,8 @@
 (function () {
   const PLUGIN_ID = "dev.bbylifesrt.mimic-user";
   const targetUserIds = new Set();
+  const seenMessageIds = new Set();
+  const MAX_SEEN_IDS = 500;
   let unsubscribeFlux = null;
 
   const getUnbound = () =>
@@ -47,6 +49,18 @@
     return null;
   };
 
+  const markMessageSeen = (messageId) => {
+    if (!messageId) return false;
+    const key = String(messageId);
+    if (seenMessageIds.has(key)) return true;
+    seenMessageIds.add(key);
+    if (seenMessageIds.size > MAX_SEEN_IDS) {
+      const oldest = seenMessageIds.values().next().value;
+      seenMessageIds.delete(oldest);
+    }
+    return false;
+  };
+
   const sendBotNotice = (channelId, text) => {
     const messagesModule = getMessageActions();
     if (messagesModule && typeof messagesModule.sendBotMessage === "function" && channelId) {
@@ -84,15 +98,17 @@
 
     try {
       await messagesModule.sendMessage(channelId, basicPayload);
-    } catch (err1) {
-      try {
-        await messagesModule.sendMessage(channelId, fullPayload, undefined, { nonce });
-      } catch (err2) {
-        try {
-          await messagesModule.sendMessage(channelId, fullPayload, true, { nonce });
-        } catch (err3) {}
-      }
-    }
+      return;
+    } catch (err1) {}
+
+    try {
+      await messagesModule.sendMessage(channelId, fullPayload, undefined, { nonce });
+      return;
+    } catch (err2) {}
+
+    try {
+      await messagesModule.sendMessage(channelId, fullPayload, true, { nonce });
+    } catch (err3) {}
   };
 
   const deleteMessageSafe = (channelId, messageId) => {
@@ -129,7 +145,7 @@
   };
 
   const onMessageCreate = (event) => {
-    if (!event) return;
+    if (!event || event.optimistic) return;
     const msg = event.message || event;
     if (!msg) return;
 
@@ -142,7 +158,7 @@
     const myId = getCurrentUserId();
 
     if (myId && authorId === myId && (lower === ".unmimic" || lower.startsWith(".unmimic "))) {
-      if (event.optimistic) return;
+      if (msg.id && markMessageSeen(msg.id)) return;
       const ids = extractAllTargetIds(msg, trimmed);
       if (ids.length > 0) {
         for (const id of ids) targetUserIds.delete(id);
@@ -159,7 +175,7 @@
     }
 
     if (myId && authorId === myId && (lower === ".mimic" || lower.startsWith(".mimic "))) {
-      if (event.optimistic) return;
+      if (msg.id && markMessageSeen(msg.id)) return;
       const argText = trimmed.slice(6).trim();
       const argLower = argText.toLowerCase();
 
@@ -214,14 +230,23 @@
       return;
     }
 
-    if (event.optimistic) return;
     if (authorId && authorId !== myId && targetUserIds.has(authorId) && content.length > 0) {
+      if (msg.id && markMessageSeen(msg.id)) return;
       sendExactMessage(channelId, content);
     }
   };
 
+  const detachListener = () => {
+    if (typeof unsubscribeFlux === "function") {
+      try {
+        unsubscribeFlux();
+      } catch (e) {}
+      unsubscribeFlux = null;
+    }
+  };
+
   const attachListener = () => {
-    if (unsubscribeFlux) return;
+    detachListener();
     const dispatcher = getDispatcher();
     if (!dispatcher || typeof dispatcher.subscribe !== "function") return;
     dispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
@@ -232,19 +257,13 @@
     };
   };
 
-  const detachListener = () => {
-    if (typeof unsubscribeFlux === "function") {
-      unsubscribeFlux();
-      unsubscribeFlux = null;
-    }
-  };
-
   const start = () => {
     attachListener();
   };
 
   const stop = () => {
     targetUserIds.clear();
+    seenMessageIds.clear();
     detachListener();
   };
 
