@@ -9,42 +9,35 @@
     (typeof globalThis !== "undefined" && globalThis.unbound) ||
     null;
 
-  const log = (msg) => {
+  const getMetro = () => {
     const ub = getUnbound();
-    if (ub && ub.logger && typeof ub.logger.log === "function") {
-      ub.logger.log(`[${PLUGIN_ID}] ${msg}`);
-    } else {
-      console.log(`[${PLUGIN_ID}] ${msg}`);
-    }
+    return (ub && ub.api && ub.api.metro) || (ub && ub.metro) || null;
   };
 
   const getDispatcher = () => {
     const ub = getUnbound();
     const api = ub && ub.api;
     if (api && api.flux && typeof api.flux.subscribe === "function") return api.flux;
-    if (api && api.metro && typeof api.metro.findByProps === "function") {
-      return api.metro.findByProps("dispatch", "subscribe");
+    const metro = getMetro();
+    if (metro && typeof metro.findByProps === "function") {
+      return metro.findByProps("dispatch", "subscribe");
     }
     return null;
   };
 
-  const getMessageSender = () => {
-    const ub = getUnbound();
-    const api = ub && ub.api;
-    if (api && api.metro && api.metro.api && api.metro.api.Messages) {
-      return api.metro.api.Messages;
-    }
-    if (api && api.metro && typeof api.metro.findByProps === "function") {
-      return api.metro.findByProps("sendMessage", "receiveMessage");
+  const getMessageActions = () => {
+    const metro = getMetro();
+    if (metro && metro.api && metro.api.Messages) return metro.api.Messages;
+    if (metro && typeof metro.findByProps === "function") {
+      return metro.findByProps("sendMessage", "receiveMessage");
     }
     return null;
   };
 
   const getCurrentUserId = () => {
-    const ub = getUnbound();
-    const api = ub && ub.api;
-    if (api && api.metro && typeof api.metro.findByProps === "function") {
-      const userStore = api.metro.findByProps("getCurrentUser");
+    const metro = getMetro();
+    if (metro && typeof metro.findByProps === "function") {
+      const userStore = metro.findByProps("getCurrentUser");
       const me = userStore && typeof userStore.getCurrentUser === "function" ? userStore.getCurrentUser() : null;
       if (me && me.id) return String(me.id);
     }
@@ -53,7 +46,7 @@
 
   const sendExactMessage = (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
-    const messagesModule = getMessageSender();
+    const messagesModule = getMessageActions();
     if (messagesModule && typeof messagesModule.sendMessage === "function") {
       try {
         messagesModule.sendMessage(
@@ -62,9 +55,16 @@
           undefined,
           { nonce: `${Date.now()}${Math.floor(Math.random() * 1000)}` }
         );
-      } catch (err) {
-        log(`Send error: ${err && err.message ? err.message : err}`);
-      }
+      } catch (e) {}
+    }
+  };
+
+  const deleteMessageSafe = (channelId, messageId) => {
+    const messagesModule = getMessageActions();
+    if (messagesModule && typeof messagesModule.deleteMessage === "function" && channelId && messageId) {
+      try {
+        messagesModule.deleteMessage(channelId, messageId);
+      } catch (e) {}
     }
   };
 
@@ -80,11 +80,10 @@
       const match = content.match(/^\\.mimic\\s+<@!?(\\d+)>/);
       if (match && match[1]) {
         targetUserId = match[1];
-        log(`Mimic enabled for ${targetUserId}`);
       } else if (content.trim() === ".mimic") {
         targetUserId = null;
-        log("Mimic stopped.");
       }
+      deleteMessageSafe(channelId, msg && msg.id);
       return;
     }
 
@@ -96,10 +95,7 @@
   const attachListener = () => {
     if (unsubscribeFlux) return;
     const dispatcher = getDispatcher();
-    if (!dispatcher || typeof dispatcher.subscribe !== "function") {
-      log("Flux dispatcher not found.");
-      return;
-    }
+    if (!dispatcher || typeof dispatcher.subscribe !== "function") return;
     dispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
     unsubscribeFlux = () => {
       if (typeof dispatcher.unsubscribe === "function") {
@@ -134,22 +130,13 @@
     return { content: `Now mimicking user ID ${targetUserId}.` };
   };
 
-  const registerMimicCommand = () => {
+  const registerSlashCommand = () => {
     if (typeof unregisterCommand === "function") return;
     const ub = getUnbound();
-    log(`Unbound keys: ${ub ? Object.keys(ub).join(", ") : "none"}`);
-    if (ub && ub.api) {
-      log(`Unbound.api keys: ${Object.keys(ub.api).join(", ")}`);
-    }
-
     const commandsApi = (ub && ub.api && ub.api.commands) || (ub && ub.commands);
-    if (!commandsApi) {
-      log("Commands API not found on window.unbound.");
-      return;
-    }
-    log(`Commands API keys: ${Object.keys(commandsApi).join(", ")}`);
+    if (!commandsApi) return;
 
-    const commandObj = {
+    const cmd = {
       name: "mimic",
       displayName: "mimic",
       description: "Mimic a user's messages in the same channel, or stop when omitted.",
@@ -171,26 +158,23 @@
 
     try {
       if (typeof commandsApi.registerCommands === "function") {
-        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, [commandObj]);
+        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, [cmd]);
       } else if (typeof commandsApi.registerCommand === "function") {
-        unregisterCommand = commandsApi.registerCommand(commandObj);
+        unregisterCommand = commandsApi.registerCommand(cmd);
       } else if (typeof commandsApi.createCommands === "function") {
         const handle = commandsApi.createCommands(PLUGIN_ID);
         if (handle && typeof handle.register === "function") {
-          unregisterCommand = handle.register([commandObj]);
+          unregisterCommand = handle.register([cmd]);
         }
       } else if (typeof commandsApi.register === "function") {
-        unregisterCommand = commandsApi.register([commandObj]);
+        unregisterCommand = commandsApi.register([cmd]);
       }
-    } catch (err) {
-      log(`Command registration failed: ${err && err.message ? err.message : err}`);
-    }
+    } catch (e) {}
   };
 
   const start = () => {
     attachListener();
-    registerMimicCommand();
-    log("Mimic User started.");
+    registerSlashCommand();
   };
 
   const stop = () => {
@@ -202,9 +186,22 @@
     }
   };
 
+  const pluginExports = {
+    start,
+    stop,
+    onLoad: start,
+    onUnload: stop
+  };
+
   if (typeof globalThis !== "undefined") {
     globalThis.start = start;
     globalThis.stop = stop;
+    globalThis.onLoad = start;
+    globalThis.onUnload = stop;
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = pluginExports;
   }
 
   start();
