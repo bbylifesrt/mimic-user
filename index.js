@@ -40,6 +40,17 @@
     return null;
   };
 
+  const getCurrentUserId = () => {
+    const ub = getUnbound();
+    const api = ub && ub.api;
+    if (api && api.metro && typeof api.metro.findByProps === "function") {
+      const userStore = api.metro.findByProps("getCurrentUser");
+      const me = userStore && typeof userStore.getCurrentUser === "function" ? userStore.getCurrentUser() : null;
+      if (me && me.id) return String(me.id);
+    }
+    return null;
+  };
+
   const sendExactMessage = (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
     const messagesModule = getMessageSender();
@@ -58,13 +69,26 @@
   };
 
   const onMessageCreate = (event) => {
-    if (!targetUserId || !event || event.optimistic) return;
+    if (!event || event.optimistic) return;
     const msg = event.message;
-    const authorId = msg && msg.author && msg.author.id;
+    const authorId = msg && msg.author && msg.author.id ? String(msg.author.id) : null;
     const channelId = event.channelId || (msg && msg.channel_id);
     const content = msg && typeof msg.content === "string" ? msg.content : "";
+    const myId = getCurrentUserId();
 
-    if (authorId === targetUserId && content.length > 0) {
+    if (myId && authorId === myId && content.trim().startsWith(".mimic")) {
+      const match = content.match(/^\\.mimic\\s+<@!?(\\d+)>/);
+      if (match && match[1]) {
+        targetUserId = match[1];
+        log(`Mimic enabled for ${targetUserId}`);
+      } else if (content.trim() === ".mimic") {
+        targetUserId = null;
+        log("Mimic stopped.");
+      }
+      return;
+    }
+
+    if (targetUserId && authorId === targetUserId && content.length > 0) {
       sendExactMessage(channelId, content);
     }
   };
@@ -72,7 +96,10 @@
   const attachListener = () => {
     if (unsubscribeFlux) return;
     const dispatcher = getDispatcher();
-    if (!dispatcher || typeof dispatcher.subscribe !== "function") return;
+    if (!dispatcher || typeof dispatcher.subscribe !== "function") {
+      log("Flux dispatcher not found.");
+      return;
+    }
     dispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
     unsubscribeFlux = () => {
       if (typeof dispatcher.unsubscribe === "function") {
@@ -100,60 +127,60 @@
 
     if (!userId) {
       targetUserId = null;
-      detachListener();
       return { content: "Stopped mimicking." };
     }
 
     targetUserId = String(userId);
-    attachListener();
     return { content: `Now mimicking user ID ${targetUserId}.` };
   };
 
   const registerMimicCommand = () => {
     if (typeof unregisterCommand === "function") return;
     const ub = getUnbound();
-    const commandsApi = (ub && ub.api && ub.api.commands) || (ub && ub.commands);
-    if (!commandsApi) {
-      log("Commands API not found.");
-      return;
+    log(`Unbound keys: ${ub ? Object.keys(ub).join(", ") : "none"}`);
+    if (ub && ub.api) {
+      log(`Unbound.api keys: ${Object.keys(ub.api).join(", ")}`);
     }
 
-    const commandArray = [
-      {
-        name: "mimic",
-        displayName: "mimic",
-        description: "Mimic a user's messages in the same channel, or stop when omitted.",
-        displayDescription: "Mimic a user's messages in the same channel, or stop when omitted.",
-        type: 1,
-        inputType: 1,
-        options: [
-          {
-            name: "user",
-            displayName: "user",
-            description: "Target user to repeat word for word (leave blank to stop)",
-            displayDescription: "Target user to repeat word for word (leave blank to stop)",
-            type: 6,
-            required: false
-          }
-        ],
-        execute: executeMimic
-      }
-    ];
+    const commandsApi = (ub && ub.api && ub.api.commands) || (ub && ub.commands);
+    if (!commandsApi) {
+      log("Commands API not found on window.unbound.");
+      return;
+    }
+    log(`Commands API keys: ${Object.keys(commandsApi).join(", ")}`);
+
+    const commandObj = {
+      name: "mimic",
+      displayName: "mimic",
+      description: "Mimic a user's messages in the same channel, or stop when omitted.",
+      displayDescription: "Mimic a user's messages in the same channel, or stop when omitted.",
+      type: 1,
+      inputType: 1,
+      options: [
+        {
+          name: "user",
+          displayName: "user",
+          description: "Target user to repeat word for word (leave blank to stop)",
+          displayDescription: "Target user to repeat word for word (leave blank to stop)",
+          type: 6,
+          required: false
+        }
+      ],
+      execute: executeMimic
+    };
 
     try {
       if (typeof commandsApi.registerCommands === "function") {
-        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, commandArray);
-        return;
-      }
-      if (typeof commandsApi.createCommands === "function") {
+        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, [commandObj]);
+      } else if (typeof commandsApi.registerCommand === "function") {
+        unregisterCommand = commandsApi.registerCommand(commandObj);
+      } else if (typeof commandsApi.createCommands === "function") {
         const handle = commandsApi.createCommands(PLUGIN_ID);
         if (handle && typeof handle.register === "function") {
-          unregisterCommand = handle.register(commandArray);
-          return;
+          unregisterCommand = handle.register([commandObj]);
         }
-      }
-      if (typeof commandsApi.register === "function") {
-        unregisterCommand = commandsApi.register(commandArray);
+      } else if (typeof commandsApi.register === "function") {
+        unregisterCommand = commandsApi.register([commandObj]);
       }
     } catch (err) {
       log(`Command registration failed: ${err && err.message ? err.message : err}`);
@@ -161,6 +188,7 @@
   };
 
   const start = () => {
+    attachListener();
     registerMimicCommand();
     log("Mimic User started.");
   };
