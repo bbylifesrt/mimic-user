@@ -2,7 +2,6 @@
   const PLUGIN_ID = "dev.bbylifesrt.mimic-user";
   let targetUserId = null;
   let unsubscribeFlux = null;
-  let unregisterCommand = null;
 
   const getUnbound = () =>
     (typeof window !== "undefined" && window.unbound) ||
@@ -29,7 +28,11 @@
     const metro = getMetro();
     if (metro && metro.api && metro.api.Messages) return metro.api.Messages;
     if (metro && typeof metro.findByProps === "function") {
-      return metro.findByProps("sendMessage", "receiveMessage");
+      return (
+        metro.findByProps("sendMessage", "receiveMessage") ||
+        metro.findByProps("sendMessage", "deleteMessage") ||
+        metro.findByProps("sendMessage")
+      );
     }
     return null;
   };
@@ -53,34 +56,39 @@
     }
   };
 
-  const sendExactMessage = (channelId, content) => {
+  const sendExactMessage = async (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
     const messagesModule = getMessageActions();
-    if (!messagesModule || typeof messagesModule.sendMessage !== "function") return;
+    if (!messagesModule || typeof messagesModule.sendMessage !== "function") {
+      sendBotNotice(channelId, "[Mimic] Error: sendMessage module not found.");
+      return;
+    }
 
-    const payload = {
+    const nonce = String(Date.now()) + String(Math.floor(Math.random() * 100000));
+    const basicPayload = { content: content };
+    const fullPayload = {
       content: content,
       tts: false,
       invalidEmojis: [],
       validNonShortcutEmojis: []
     };
-    const extra = {
-      nonce: String(Date.now()) + String(Math.floor(Math.random() * 100000))
-    };
 
     try {
-      const res = messagesModule.sendMessage(channelId, payload, true, extra);
-      if (res && typeof res.catch === "function") {
-        res.catch(() => {
-          try {
-            messagesModule.sendMessage(channelId, payload);
-          } catch (e2) {}
-        });
-      }
-    } catch (e) {
+      await messagesModule.sendMessage(channelId, basicPayload);
+      return;
+    } catch (err1) {
       try {
-        messagesModule.sendMessage(channelId, payload);
-      } catch (e2) {}
+        await messagesModule.sendMessage(channelId, fullPayload, undefined, { nonce });
+        return;
+      } catch (err2) {
+        try {
+          await messagesModule.sendMessage(channelId, fullPayload, true, { nonce });
+          return;
+        } catch (err3) {
+          const reason = (err3 && err3.message) || (err2 && err2.message) || (err1 && err1.message) || String(err3);
+          sendBotNotice(channelId, `[Mimic] Send failed: ${reason}`);
+        }
+      }
     }
   };
 
@@ -110,11 +118,12 @@
 
   const onMessageCreate = (event) => {
     if (!event) return;
-    const msg = event.message;
+    const msg = event.message || event;
     if (!msg) return;
 
-    const authorId = msg.author && msg.author.id ? String(msg.author.id) : null;
-    const channelId = String(event.channelId || msg.channel_id || "");
+    const authorObj = msg.author || {};
+    const authorId = authorObj.id ? String(authorObj.id) : null;
+    const channelId = String(event.channelId || msg.channel_id || msg.channelId || "");
     const content = typeof msg.content === "string" ? msg.content : "";
     const trimmed = content.trim();
     const myId = getCurrentUserId();
@@ -158,79 +167,13 @@
     }
   };
 
-  const executeMimic = (args) => {
-    let userId = null;
-    if (Array.isArray(args)) {
-      const userOpt = args.find((a) => a && a.name === "user") || args[0];
-      userId = userOpt && (userOpt.value || userOpt.id || (typeof userOpt === "string" ? userOpt : null));
-    } else if (args && typeof args === "object") {
-      const raw = args.user !== undefined ? args.user : args[0];
-      userId = typeof raw === "string" ? raw : raw && raw.id ? String(raw.id) : null;
-    }
-
-    if (!userId) {
-      targetUserId = null;
-      return { content: "Stopped mimicking." };
-    }
-
-    targetUserId = String(userId);
-    return { content: `Now mimicking user ID ${targetUserId}.` };
-  };
-
-  const registerSlashCommand = () => {
-    if (typeof unregisterCommand === "function") return;
-    const ub = getUnbound();
-    const commandsApi = (ub && ub.api && ub.api.commands) || (ub && ub.commands);
-    if (!commandsApi) return;
-
-    const cmd = {
-      name: "mimic",
-      displayName: "mimic",
-      description: "Mimic a user's messages in the same channel, or stop when omitted.",
-      displayDescription: "Mimic a user's messages in the same channel, or stop when omitted.",
-      type: 1,
-      inputType: 1,
-      options: [
-        {
-          name: "user",
-          displayName: "user",
-          description: "Target user to repeat word for word (leave blank to stop)",
-          displayDescription: "Target user to repeat word for word (leave blank to stop)",
-          type: 6,
-          required: false
-        }
-      ],
-      execute: executeMimic
-    };
-
-    try {
-      if (typeof commandsApi.registerCommands === "function") {
-        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, [cmd]);
-      } else if (typeof commandsApi.registerCommand === "function") {
-        unregisterCommand = commandsApi.registerCommand(cmd);
-      } else if (typeof commandsApi.createCommands === "function") {
-        const handle = commandsApi.createCommands(PLUGIN_ID);
-        if (handle && typeof handle.register === "function") {
-          unregisterCommand = handle.register([cmd]);
-        }
-      } else if (typeof commandsApi.register === "function") {
-        unregisterCommand = commandsApi.register([cmd]);
-      }
-    } catch (e) {}
-  };
-
   const start = () => {
     attachListener();
-    registerSlashCommand();
   };
 
   const stop = () => {
     targetUserId = null;
     detachListener();
-    if (typeof unregisterCommand === "function") {
-      unregisterCommand();
-      unregisterCommand = null;
-    }
   };
 
   const pluginExports = {
