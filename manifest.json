@@ -1,0 +1,12 @@
+{
+  "id": "dev.bbylifesrt.mimic-user",
+  "name": "Mimic User",
+  "version": "1.0.0",
+  "description": "Repeats messages from a selected user ID in the same channel via /mimic.",
+  "authors": [
+    {
+      "name": "bbylifesrt"
+    }
+  ],
+  "main": "index.js"
+}
