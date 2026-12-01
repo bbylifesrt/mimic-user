@@ -44,18 +44,43 @@
     return null;
   };
 
+  const sendBotNotice = (channelId, text) => {
+    const messagesModule = getMessageActions();
+    if (messagesModule && typeof messagesModule.sendBotMessage === "function" && channelId) {
+      try {
+        messagesModule.sendBotMessage(channelId, text);
+      } catch (e) {}
+    }
+  };
+
   const sendExactMessage = (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
     const messagesModule = getMessageActions();
-    if (messagesModule && typeof messagesModule.sendMessage === "function") {
+    if (!messagesModule || typeof messagesModule.sendMessage !== "function") return;
+
+    const payload = {
+      content: content,
+      tts: false,
+      invalidEmojis: [],
+      validNonShortcutEmojis: []
+    };
+    const extra = {
+      nonce: String(Date.now()) + String(Math.floor(Math.random() * 100000))
+    };
+
+    try {
+      const res = messagesModule.sendMessage(channelId, payload, true, extra);
+      if (res && typeof res.catch === "function") {
+        res.catch(() => {
+          try {
+            messagesModule.sendMessage(channelId, payload);
+          } catch (e2) {}
+        });
+      }
+    } catch (e) {
       try {
-        messagesModule.sendMessage(
-          channelId,
-          { content: content },
-          undefined,
-          { nonce: `${Date.now()}${Math.floor(Math.random() * 1000)}` }
-        );
-      } catch (e) {}
+        messagesModule.sendMessage(channelId, payload);
+      } catch (e2) {}
     }
   };
 
@@ -68,25 +93,47 @@
     }
   };
 
+  const extractTargetId = (msg, content) => {
+    if (msg && Array.isArray(msg.mentions) && msg.mentions.length > 0 && msg.mentions[0] && msg.mentions[0].id) {
+      return String(msg.mentions[0].id);
+    }
+    const mentionMatch = content.match(/<@!?(\d+)>/);
+    if (mentionMatch && mentionMatch[1]) {
+      return String(mentionMatch[1]);
+    }
+    const rawIdMatch = content.match(/^\.mimic\s+(\d{15,22})\s*$/);
+    if (rawIdMatch && rawIdMatch[1]) {
+      return String(rawIdMatch[1]);
+    }
+    return null;
+  };
+
   const onMessageCreate = (event) => {
-    if (!event || event.optimistic) return;
+    if (!event) return;
     const msg = event.message;
-    const authorId = msg && msg.author && msg.author.id ? String(msg.author.id) : null;
-    const channelId = event.channelId || (msg && msg.channel_id);
-    const content = msg && typeof msg.content === "string" ? msg.content : "";
+    if (!msg) return;
+
+    const authorId = msg.author && msg.author.id ? String(msg.author.id) : null;
+    const channelId = String(event.channelId || msg.channel_id || "");
+    const content = typeof msg.content === "string" ? msg.content : "";
+    const trimmed = content.trim();
     const myId = getCurrentUserId();
 
-    if (myId && authorId === myId && content.trim().startsWith(".mimic")) {
-      const match = content.match(/^\\.mimic\\s+<@!?(\\d+)>/);
-      if (match && match[1]) {
-        targetUserId = match[1];
-      } else if (content.trim() === ".mimic") {
+    if (myId && authorId === myId && trimmed.startsWith(".mimic")) {
+      if (event.optimistic) return;
+      const extracted = extractTargetId(msg, trimmed);
+      if (extracted) {
+        targetUserId = extracted;
+        sendBotNotice(channelId, `Mimic enabled for user ID ${targetUserId}.`);
+      } else {
         targetUserId = null;
+        sendBotNotice(channelId, "Mimic stopped.");
       }
-      deleteMessageSafe(channelId, msg && msg.id);
+      deleteMessageSafe(channelId, msg.id);
       return;
     }
 
+    if (event.optimistic) return;
     if (targetUserId && authorId === targetUserId && content.length > 0) {
       sendExactMessage(channelId, content);
     }
