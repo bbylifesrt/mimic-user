@@ -1,6 +1,6 @@
 (function () {
   const PLUGIN_ID = "dev.bbylifesrt.mimic-user";
-  let targetUserId = null;
+  const targetUserIds = new Set();
   let unsubscribeFlux = null;
 
   const getUnbound = () =>
@@ -56,13 +56,22 @@
     }
   };
 
+  const sendHelpNotice = (channelId) => {
+    const helpText = [
+      "**Mimic User Commands:**",
+      "• `.mimic @user1 @user2` — Add one or more users (or user IDs) to mimic",
+      "• `.unmimic @user1` (or `.mimic remove @user1`) — Stop mimicking specific user(s)",
+      "• `.mimic list` — Show active mimicked user IDs",
+      "• `.mimic` (or `.mimic clear`) — Stop mimicking everyone",
+      "• `.mimic help` — Show this command list"
+    ].join("\n");
+    sendBotNotice(channelId, helpText);
+  };
+
   const sendExactMessage = async (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
     const messagesModule = getMessageActions();
-    if (!messagesModule || typeof messagesModule.sendMessage !== "function") {
-      sendBotNotice(channelId, "[Mimic] Error: sendMessage module not found.");
-      return;
-    }
+    if (!messagesModule || typeof messagesModule.sendMessage !== "function") return;
 
     const nonce = String(Date.now()) + String(Math.floor(Math.random() * 100000));
     const basicPayload = { content: content };
@@ -75,19 +84,13 @@
 
     try {
       await messagesModule.sendMessage(channelId, basicPayload);
-      return;
     } catch (err1) {
       try {
         await messagesModule.sendMessage(channelId, fullPayload, undefined, { nonce });
-        return;
       } catch (err2) {
         try {
           await messagesModule.sendMessage(channelId, fullPayload, true, { nonce });
-          return;
-        } catch (err3) {
-          const reason = (err3 && err3.message) || (err2 && err2.message) || (err1 && err1.message) || String(err3);
-          sendBotNotice(channelId, `[Mimic] Send failed: ${reason}`);
-        }
+        } catch (err3) {}
       }
     }
   };
@@ -101,19 +104,28 @@
     }
   };
 
-  const extractTargetId = (msg, content) => {
-    if (msg && Array.isArray(msg.mentions) && msg.mentions.length > 0 && msg.mentions[0] && msg.mentions[0].id) {
-      return String(msg.mentions[0].id);
+  const extractAllTargetIds = (msg, content) => {
+    const found = new Set();
+
+    if (msg && Array.isArray(msg.mentions)) {
+      for (const m of msg.mentions) {
+        if (m && m.id) found.add(String(m.id));
+      }
     }
-    const mentionMatch = content.match(/<@!?(\d+)>/);
-    if (mentionMatch && mentionMatch[1]) {
-      return String(mentionMatch[1]);
+
+    const mentionRegex = /<@!?(\d+)>/g;
+    let match;
+    while ((match = mentionRegex.exec(content)) !== null) {
+      if (match[1]) found.add(String(match[1]));
     }
-    const rawIdMatch = content.match(/^\.mimic\s+(\d{15,22})\s*$/);
-    if (rawIdMatch && rawIdMatch[1]) {
-      return String(rawIdMatch[1]);
+
+    const withoutCommand = content.replace(/^\.(?:un)?mimic\b/i, "").replace(/<@!?\d+>/g, " ");
+    const idRegex = /\b(\d{15,22})\b/g;
+    while ((match = idRegex.exec(withoutCommand)) !== null) {
+      if (match[1]) found.add(String(match[1]));
     }
-    return null;
+
+    return Array.from(found);
   };
 
   const onMessageCreate = (event) => {
@@ -126,24 +138,84 @@
     const channelId = String(event.channelId || msg.channel_id || msg.channelId || "");
     const content = typeof msg.content === "string" ? msg.content : "";
     const trimmed = content.trim();
+    const lower = trimmed.toLowerCase();
     const myId = getCurrentUserId();
 
-    if (myId && authorId === myId && trimmed.startsWith(".mimic")) {
+    if (myId && authorId === myId && (lower === ".unmimic" || lower.startsWith(".unmimic "))) {
       if (event.optimistic) return;
-      const extracted = extractTargetId(msg, trimmed);
-      if (extracted) {
-        targetUserId = extracted;
-        sendBotNotice(channelId, `Mimic enabled for user ID ${targetUserId}.`);
+      const ids = extractAllTargetIds(msg, trimmed);
+      if (ids.length > 0) {
+        for (const id of ids) targetUserIds.delete(id);
+        sendBotNotice(
+          channelId,
+          `Removed ${ids.join(", ")}. Active targets (${targetUserIds.size}): ${targetUserIds.size ? Array.from(targetUserIds).join(", ") : "none"}.`
+        );
       } else {
-        targetUserId = null;
-        sendBotNotice(channelId, "Mimic stopped.");
+        targetUserIds.clear();
+        sendBotNotice(channelId, "Mimic stopped for all users.");
       }
       deleteMessageSafe(channelId, msg.id);
       return;
     }
 
+    if (myId && authorId === myId && (lower === ".mimic" || lower.startsWith(".mimic "))) {
+      if (event.optimistic) return;
+      const argText = trimmed.slice(6).trim();
+      const argLower = argText.toLowerCase();
+
+      if (argLower === "help" || argLower === "commands" || argLower === "?") {
+        sendHelpNotice(channelId);
+        deleteMessageSafe(channelId, msg.id);
+        return;
+      }
+
+      if (!argText || argLower === "clear" || argLower === "stop") {
+        targetUserIds.clear();
+        sendBotNotice(channelId, "Mimic stopped for all users.");
+        deleteMessageSafe(channelId, msg.id);
+        return;
+      }
+
+      if (argLower === "list") {
+        sendBotNotice(
+          channelId,
+          targetUserIds.size
+            ? `Currently mimicking (${targetUserIds.size}): ${Array.from(targetUserIds).join(", ")}`
+            : "Not currently mimicking anyone."
+        );
+        deleteMessageSafe(channelId, msg.id);
+        return;
+      }
+
+      const ids = extractAllTargetIds(msg, trimmed);
+      if (ids.length > 0) {
+        const isRemoving = /^(remove|stop|del|delete)\b/i.test(argText);
+        if (isRemoving) {
+          for (const id of ids) targetUserIds.delete(id);
+          sendBotNotice(
+            channelId,
+            `Removed ${ids.join(", ")}. Active targets (${targetUserIds.size}): ${targetUserIds.size ? Array.from(targetUserIds).join(", ") : "none"}.`
+          );
+        } else {
+          for (const id of ids) {
+            if (id !== myId) targetUserIds.add(id);
+          }
+          sendBotNotice(
+            channelId,
+            `Mimicking (${targetUserIds.size}): ${Array.from(targetUserIds).join(", ")}`
+          );
+        }
+      } else {
+        targetUserIds.clear();
+        sendBotNotice(channelId, "Mimic stopped for all users.");
+      }
+
+      deleteMessageSafe(channelId, msg.id);
+      return;
+    }
+
     if (event.optimistic) return;
-    if (targetUserId && authorId === targetUserId && content.length > 0) {
+    if (authorId && authorId !== myId && targetUserIds.has(authorId) && content.length > 0) {
       sendExactMessage(channelId, content);
     }
   };
@@ -172,7 +244,7 @@
   };
 
   const stop = () => {
-    targetUserId = null;
+    targetUserIds.clear();
     detachListener();
   };
 
