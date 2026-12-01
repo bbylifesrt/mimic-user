@@ -4,21 +4,24 @@
   let unsubscribeFlux = null;
   let unregisterCommand = null;
 
-  const api =
-    (typeof window !== "undefined" && window.unbound && window.unbound.api) ||
-    (typeof globalThis !== "undefined" && globalThis.unbound && globalThis.unbound.api) ||
+  const getUnbound = () =>
+    (typeof window !== "undefined" && window.unbound) ||
+    (typeof globalThis !== "undefined" && globalThis.unbound) ||
     null;
 
   const log = (msg) => {
-    if (typeof logger !== "undefined" && logger && typeof logger.log === "function") {
-      logger.log(`[${PLUGIN_ID}] ${msg}`);
+    const ub = getUnbound();
+    if (ub && ub.logger && typeof ub.logger.log === "function") {
+      ub.logger.log(`[${PLUGIN_ID}] ${msg}`);
     } else {
       console.log(`[${PLUGIN_ID}] ${msg}`);
     }
   };
 
   const getDispatcher = () => {
-    if (api && api.flux && api.flux.dispatch) return api.flux;
+    const ub = getUnbound();
+    const api = ub && ub.api;
+    if (api && api.flux && typeof api.flux.subscribe === "function") return api.flux;
     if (api && api.metro && typeof api.metro.findByProps === "function") {
       return api.metro.findByProps("dispatch", "subscribe");
     }
@@ -26,6 +29,8 @@
   };
 
   const getMessageSender = () => {
+    const ub = getUnbound();
+    const api = ub && ub.api;
     if (api && api.metro && api.metro.api && api.metro.api.Messages) {
       return api.metro.api.Messages;
     }
@@ -37,7 +42,6 @@
 
   const sendExactMessage = (channelId, content) => {
     if (!channelId || typeof content !== "string" || content.length === 0) return;
-
     const messagesModule = getMessageSender();
     if (messagesModule && typeof messagesModule.sendMessage === "function") {
       try {
@@ -48,14 +52,13 @@
           { nonce: `${Date.now()}${Math.floor(Math.random() * 1000)}` }
         );
       } catch (err) {
-        log(`Failed to send message: ${err && err.message ? err.message : err}`);
+        log(`Send error: ${err && err.message ? err.message : err}`);
       }
     }
   };
 
   const onMessageCreate = (event) => {
     if (!targetUserId || !event || event.optimistic) return;
-
     const msg = event.message;
     const authorId = msg && msg.author && msg.author.id;
     const channelId = event.channelId || (msg && msg.channel_id);
@@ -69,19 +72,13 @@
   const attachListener = () => {
     if (unsubscribeFlux) return;
     const dispatcher = getDispatcher();
-    if (!dispatcher) {
-      log("Flux dispatcher not found.");
-      return;
-    }
-
-    if (typeof dispatcher.subscribe === "function") {
-      dispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
-      unsubscribeFlux = () => {
-        if (typeof dispatcher.unsubscribe === "function") {
-          dispatcher.unsubscribe("MESSAGE_CREATE", onMessageCreate);
-        }
-      };
-    }
+    if (!dispatcher || typeof dispatcher.subscribe !== "function") return;
+    dispatcher.subscribe("MESSAGE_CREATE", onMessageCreate);
+    unsubscribeFlux = () => {
+      if (typeof dispatcher.unsubscribe === "function") {
+        dispatcher.unsubscribe("MESSAGE_CREATE", onMessageCreate);
+      }
+    };
   };
 
   const detachListener = () => {
@@ -91,62 +88,81 @@
     }
   };
 
+  const executeMimic = (args) => {
+    let userId = null;
+    if (Array.isArray(args)) {
+      const userOpt = args.find((a) => a && a.name === "user") || args[0];
+      userId = userOpt && (userOpt.value || userOpt.id || (typeof userOpt === "string" ? userOpt : null));
+    } else if (args && typeof args === "object") {
+      const raw = args.user !== undefined ? args.user : args[0];
+      userId = typeof raw === "string" ? raw : raw && raw.id ? String(raw.id) : null;
+    }
+
+    if (!userId) {
+      targetUserId = null;
+      detachListener();
+      return { content: "Stopped mimicking." };
+    }
+
+    targetUserId = String(userId);
+    attachListener();
+    return { content: `Now mimicking user ID ${targetUserId}.` };
+  };
+
   const registerMimicCommand = () => {
-    const commandsApi = api && api.commands;
+    if (typeof unregisterCommand === "function") return;
+    const ub = getUnbound();
+    const commandsApi = (ub && ub.api && ub.api.commands) || (ub && ub.commands);
     if (!commandsApi) {
-      log("Commands API not available on Unbound global.");
+      log("Commands API not found.");
       return;
     }
 
-    const commandDef = {
-      mimic: {
+    const commandArray = [
+      {
+        name: "mimic",
+        displayName: "mimic",
         description: "Mimic a user's messages in the same channel, or stop when omitted.",
+        displayDescription: "Mimic a user's messages in the same channel, or stop when omitted.",
+        type: 1,
+        inputType: 1,
         options: [
           {
             name: "user",
+            displayName: "user",
             description: "Target user to repeat word for word (leave blank to stop)",
+            displayDescription: "Target user to repeat word for word (leave blank to stop)",
             type: 6,
             required: false
           }
         ],
-        execute: (args) => {
-          const rawUser = args && (args.user !== undefined ? args.user : args[0]);
-          const userId =
-            typeof rawUser === "string"
-              ? rawUser
-              : rawUser && typeof rawUser === "object" && rawUser.id
-                ? String(rawUser.id)
-                : null;
-
-          if (!userId) {
-            targetUserId = null;
-            detachListener();
-            return { content: "Stopped mimicking." };
-          }
-
-          targetUserId = userId;
-          attachListener();
-          return { content: `Now mimicking user ID ${targetUserId}.` };
-        }
+        execute: executeMimic
       }
-    };
+    ];
 
-    if (typeof commandsApi.createCommands === "function") {
-      const handle = commandsApi.createCommands(PLUGIN_ID);
-      if (handle && typeof handle.register === "function") {
-        unregisterCommand = handle.register(commandDef);
+    try {
+      if (typeof commandsApi.registerCommands === "function") {
+        unregisterCommand = commandsApi.registerCommands(PLUGIN_ID, commandArray);
         return;
       }
-    }
-
-    if (typeof commandsApi.register === "function") {
-      unregisterCommand = commandsApi.register(commandDef);
+      if (typeof commandsApi.createCommands === "function") {
+        const handle = commandsApi.createCommands(PLUGIN_ID);
+        if (handle && typeof handle.register === "function") {
+          unregisterCommand = handle.register(commandArray);
+          return;
+        }
+      }
+      if (typeof commandsApi.register === "function") {
+        unregisterCommand = commandsApi.register(commandArray);
+      }
+    } catch (err) {
+      log(`Command registration failed: ${err && err.message ? err.message : err}`);
     }
   };
 
   const start = () => {
     registerMimicCommand();
-    log("Plugin started.");
+    log("Mimic User started.");
   };
 
   const stop = () => {
@@ -156,11 +172,12 @@
       unregisterCommand();
       unregisterCommand = null;
     }
-    log("Plugin stopped.");
   };
 
   if (typeof globalThis !== "undefined") {
     globalThis.start = start;
     globalThis.stop = stop;
   }
+
+  start();
 })();
