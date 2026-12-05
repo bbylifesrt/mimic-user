@@ -1,5 +1,4 @@
 (function () {
-  const PLUGIN_ID = "dev.bbylifesrt.sb-suite";
   const MAX_SEEN_IDS = 1000;
   const MAX_PURGE_LIMIT = 1000;
   const PURGE_DELAY_MS = 450;
@@ -19,6 +18,7 @@
 
   const pendingBombs = new Map();
 
+  let cachedUserId = null;
   let selfEmojis = [];
   let reactAllEmoji = null;
   let activeTextStyle = null;
@@ -32,7 +32,7 @@
   let activeSpamJob = null;
   let fakeTypeInterval = null;
   let unsubscribeFlux = null;
-  const unpatchFns = [];
+  let isStarted = false;
 
   const getUnbound = () => {
     try {
@@ -49,7 +49,7 @@
   const getMetro = () => {
     try {
       const ub = getUnbound();
-      return (ub && ub.api && ub.api.metro) || (ub && ub.metro) || null;
+      return (ub && ub.metro) || (ub && ub.api && ub.api.metro) || null;
     } catch (e) {
       return null;
     }
@@ -68,27 +68,27 @@
   const getDispatcher = () => {
     try {
       const ub = getUnbound();
-      const api = ub && ub.api;
-      if (api && api.flux && typeof api.flux.subscribe === "function") return api.flux;
-      return safeFindByProps("dispatch", "subscribe");
-    } catch (e) {
-      return null;
-    }
+      if (ub && ub.api && ub.api.flux && typeof ub.api.flux.subscribe === "function") {
+        return ub.api.flux;
+      }
+      const metro = getMetro();
+      if (metro && metro.common && metro.common.FluxDispatcher) {
+        return metro.common.FluxDispatcher;
+      }
+      const found = safeFindByProps("_subscriptions", "dispatch", "subscribe");
+      if (found && typeof found.subscribe === "function" && typeof found.dispatch === "function") {
+        return found;
+      }
+    } catch (e) {}
+    return null;
   };
 
   const getMessageActions = () => {
-    try {
-      const ub = getUnbound();
-      if (ub && ub.api && ub.api.Messages) return ub.api.Messages;
-      return (
-        safeFindByProps("sendMessage", "deleteMessage") ||
-        safeFindByProps("sendMessage", "receiveMessage") ||
-        safeFindByProps("deleteMessage") ||
-        safeFindByProps("sendMessage")
-      );
-    } catch (e) {
-      return null;
-    }
+    return (
+      safeFindByProps("sendMessage", "receiveMessage") ||
+      safeFindByProps("sendMessage", "deleteMessage") ||
+      safeFindByProps("deleteMessage", "editMessage")
+    );
   };
 
   const getMessageStore = () => {
@@ -125,11 +125,15 @@
   };
 
   const getCurrentUserId = () => {
+    if (cachedUserId) return cachedUserId;
     try {
       const userStore = safeFindByProps("getCurrentUser");
       if (userStore && typeof userStore.getCurrentUser === "function") {
         const me = userStore.getCurrentUser();
-        if (me && me.id) return String(me.id);
+        if (me && me.id) {
+          cachedUserId = String(me.id);
+          return cachedUserId;
+        }
       }
     } catch (e) {}
     return null;
@@ -153,52 +157,18 @@
     return false;
   };
 
-  // --- iOS Recording Audio Enabler (Non-Looping) ---
   const applyIosRecordingAudioFix = () => {
     if (!forceRecordingAudio) return;
-    try {
-      const audioMod =
-        safeFindByProps("setCommunicationModeOn") ||
-        safeFindByProps("setAudioSessionCategory") ||
-        safeFindByProps("setActiveAudioDevice");
-
-      if (audioMod) {
-        if (typeof audioMod.setCommunicationModeOn === "function") {
-          try {
-            audioMod.setCommunicationModeOn(false);
-          } catch (e) {}
+    setTimeout(() => {
+      try {
+        const audioMod = safeFindByProps("setCommunicationModeOn");
+        if (audioMod && typeof audioMod.setCommunicationModeOn === "function") {
+          audioMod.setCommunicationModeOn(false);
         }
-        if (typeof audioMod.setAudioSessionCategory === "function") {
-          try {
-            audioMod.setAudioSessionCategory("playback", "default", ["mixWithOthers", "allowBluetooth"]);
-          } catch (e) {}
-        }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }, 300);
   };
 
-  const installAudioRecordingHooks = () => {
-    try {
-      const audioMod = safeFindByProps("setCommunicationModeOn");
-      if (audioMod && typeof audioMod.setCommunicationModeOn === "function" && !audioMod.__sbPatched) {
-        const origComm = audioMod.setCommunicationModeOn;
-        audioMod.setCommunicationModeOn = function (enabled, ...rest) {
-          const nextVal = forceRecordingAudio ? false : enabled;
-          return origComm.apply(this, [nextVal, ...rest]);
-        };
-        audioMod.__sbPatched = true;
-        unpatchFns.push(() => {
-          try {
-            audioMod.setCommunicationModeOn = origComm;
-            delete audioMod.__sbPatched;
-          } catch (e) {}
-        });
-      }
-      applyIosRecordingAudioFix();
-    } catch (e) {}
-  };
-
-  // --- Local Notice & Message Helpers ---
   const sendBotNotice = (channelId, text) => {
     if (!channelId || !text) return;
     setTimeout(() => {
@@ -235,7 +205,7 @@
           });
         }
       } catch (e) {}
-    }, 120);
+    }, 150);
   };
 
   const deleteMessageSafe = (channelId, messageId, delayMs = 300) => {
@@ -308,7 +278,6 @@
     }
   };
 
-  // --- Text Transformation ---
   const SMALL_MAP = {
     a: "ᵃ", b: "ᵇ", c: "ᶜ", d: "ᵈ", e: "ᵉ", f: "ᶠ", g: "ᵍ", h: "ʰ", i: "ⁱ",
     j: "ʲ", k: "ᵏ", l: "ˡ", m: "ᵐ", n: "ⁿ", o: "ᵒ", p: "ᵖ", q: "ᵠ", r: "ʳ",
@@ -345,9 +314,7 @@
       .join("");
   };
 
-  const toReversedText = (text) => {
-    return Array.from(String(text)).reverse().join("");
-  };
+  const toReversedText = (text) => Array.from(String(text)).reverse().join("");
 
   const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -383,10 +350,7 @@
         case "mock":
           return toMockingCaps(text);
         case "small":
-          return text
-            .split("")
-            .map((ch) => SMALL_MAP[ch] || ch)
-            .join("");
+          return text.split("").map((ch) => SMALL_MAP[ch] || ch).join("");
         case "vapor":
           return text
             .split("")
@@ -424,50 +388,20 @@
     if (updated && updated !== rawContent) {
       setTimeout(() => {
         editMessageSafe(channelId, messageId, updated);
-      }, 220);
+      }, 250);
     }
   };
 
-  // --- Emoji Parsing & Spell React Helpers ---
   const LETTER_EMOJIS = {
-    a: ["🇦", "🅰️"],
-    b: ["🇧", "🅱️"],
-    c: ["🇨", "©️"],
-    d: ["🇩"],
-    e: ["🇪", "3️⃣"],
-    f: ["🇫"],
-    g: ["🇬"],
-    h: ["🇭"],
-    i: ["🇮", "ℹ️", "1️⃣"],
-    j: ["🇯"],
-    k: ["🇰"],
-    l: ["🇱", "1️⃣"],
-    m: ["🇲", "Ⓜ️"],
-    n: ["🇳"],
-    o: ["🇴", "🅾️", "0️⃣", "⭕"],
-    p: ["🇵", "🅿️"],
-    q: ["🇶"],
-    r: ["🇷", "®️"],
-    s: ["🇸", "5️⃣", "💲"],
-    t: ["🇹", "✝️"],
-    u: ["🇺"],
-    v: ["🇻"],
-    w: ["🇼"],
-    x: ["🇽", "❌", "✖️"],
-    y: ["🇾"],
+    a: ["🇦", "🅰️"], b: ["🇧", "🅱️"], c: ["🇨", "©️"], d: ["🇩"], e: ["🇪", "3️⃣"],
+    f: ["🇫"], g: ["🇬"], h: ["🇭"], i: ["🇮", "ℹ️", "1️⃣"], j: ["🇯"],
+    k: ["🇰"], l: ["🇱", "1️⃣"], m: ["🇲", "Ⓜ️"], n: ["🇳"], o: ["🇴", "🅾️", "0️⃣", "⭕"],
+    p: ["🇵", "🅿️"], q: ["🇶"], r: ["🇷", "®️"], s: ["🇸", "5️⃣", "💲"], t: ["🇹", "✝️"],
+    u: ["🇺"], v: ["🇻"], w: ["🇼"], x: ["🇽", "❌", "✖️"], y: ["🇾"],
     z: ["🇿"],
-    "0": ["0️⃣", "🅾️"],
-    "1": ["1️⃣"],
-    "2": ["2️⃣"],
-    "3": ["3️⃣"],
-    "4": ["4️⃣"],
-    "5": ["5️⃣"],
-    "6": ["6️⃣"],
-    "7": ["7️⃣"],
-    "8": ["8️⃣"],
-    "9": ["9️⃣"],
-    "!": ["❗", "❕"],
-    "?": ["❓", "❔"]
+    "0": ["0️⃣", "🅾️"], "1": ["1️⃣"], "2": ["2️⃣"], "3": ["3️⃣"], "4": ["4️⃣"],
+    "5": ["5️⃣"], "6": ["6️⃣"], "7": ["7️⃣"], "8": ["8️⃣"], "9": ["9️⃣"],
+    "!": ["❗", "❕"], "?": ["❓", "❔"]
   };
 
   const buildSpellEmojis = (word) => {
@@ -553,7 +487,7 @@
     if (!channelId || !messageId || !Array.isArray(emojiList) || emojiList.length === 0) return;
     if (addBoundedId(dedupSet, messageId)) return;
 
-    await sleep(200);
+    await sleep(220);
 
     try {
       const reactionModule = getReactionActions();
@@ -566,7 +500,6 @@
     } catch (e) {}
   };
 
-  // --- Mention / User ID Extraction ---
   const extractAllTargetIds = (msg, content) => {
     const found = new Set();
     try {
@@ -591,7 +524,6 @@
     return Array.from(found);
   };
 
-  // --- Purge, Spam, Bomb, FakeType, Voice & Nick Helpers ---
   const collectOwnMessageIds = (channelId, myId, excludeMessageId) => {
     const ownIds = [];
     try {
@@ -914,7 +846,7 @@
       `• \`.spam <1-${MAX_SPAM_LIMIT}> <message>\` / \`.spamstop\` — Repeat a message rapidly`,
       "• `.vcshuffle` — Bounce everyone in your VC to another VC and back",
       "• `.nick @user <name>` — Change a member's server nickname",
-      "• `.recaudio <on|off>` — Keep iOS screen recording audio unmuted (ON by default)",
+      "• `.recaudio <on|off>` — Keep iOS screen recording audio unmuted",
       "• `.autodelete <on|off>` — Toggle auto-deleting your command messages",
       "• `.stopall` — Stop and reset every active feature at once",
       "• `.sbhelp` — Show this command list"
@@ -1326,15 +1258,15 @@
       const lower = trimmed.toLowerCase();
       const myId = getCurrentUserId();
 
-      if (!channelId) return;
+      if (!channelId || !myId) return;
 
-      if (myId && authorId === myId && trimmed.startsWith(".")) {
+      if (authorId === myId && trimmed.startsWith(".")) {
         if (messageId && addBoundedId(seenMessageIds, messageId)) return;
         const handled = handleOwnCommand(msg, channelId, messageId, trimmed, lower, myId);
         if (handled) return;
       }
 
-      if (myId && authorId === myId) {
+      if (authorId === myId) {
         if (messageId) {
           applyOutgoingTextTransforms(channelId, messageId, content);
         }
@@ -1410,20 +1342,16 @@
   };
 
   const start = () => {
-    installAudioRecordingHooks();
+    if (isStarted) return;
+    isStarted = true;
     attachListener();
   };
 
   const stop = () => {
     try {
+      isStarted = false;
       runStopAll(null);
       forceRecordingAudio = false;
-      while (unpatchFns.length > 0) {
-        const fn = unpatchFns.pop();
-        try {
-          fn();
-        } catch (e) {}
-      }
       seenMessageIds.clear();
       styledMessageIds.clear();
       reactedSelfIds.clear();
@@ -1440,6 +1368,10 @@
     onUnload: stop
   };
 
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = pluginExports;
+  }
+
   if (typeof globalThis !== "undefined") {
     globalThis.start = start;
     globalThis.stop = stop;
@@ -1447,9 +1379,5 @@
     globalThis.onUnload = stop;
   }
 
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = pluginExports;
-  }
-
-  start();
+  return pluginExports;
 })();
