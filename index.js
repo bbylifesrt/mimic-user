@@ -26,7 +26,6 @@
   let spellReactConfig = null;
   let parrotConfig = null;
   let autoDeleteCommands = true;
-  let forceRecordingAudio = true;
 
   let activePurgeJob = null;
   let activeSpamJob = null;
@@ -155,18 +154,6 @@
       }
     } catch (e) {}
     return false;
-  };
-
-  const applyIosRecordingAudioFix = () => {
-    if (!forceRecordingAudio) return;
-    setTimeout(() => {
-      try {
-        const audioMod = safeFindByProps("setCommunicationModeOn");
-        if (audioMod && typeof audioMod.setCommunicationModeOn === "function") {
-          audioMod.setCommunicationModeOn(false);
-        }
-      } catch (e) {}
-    }, 300);
   };
 
   const sendBotNotice = (channelId, text) => {
@@ -841,12 +828,11 @@
       "• `.fakesystem <text>` — Send a formatted system-style alert block",
       `• \`.bomb <1-${MAX_BOMB_SECONDS}> <message>\` — Send a self-destruct countdown message`,
       "",
-      "**Purge, Spam, Audio & Server Tools:**",
+      "**Purge, Spam & Server Tools:**",
       `• \`.purge <1-${MAX_PURGE_LIMIT}>\` / \`.purgestop\` — Delete up to ${MAX_PURGE_LIMIT} of your messages`,
       `• \`.spam <1-${MAX_SPAM_LIMIT}> <message>\` / \`.spamstop\` — Repeat a message rapidly`,
       "• `.vcshuffle` — Bounce everyone in your VC to another VC and back",
       "• `.nick @user <name>` — Change a member's server nickname",
-      "• `.recaudio <on|off>` — Keep iOS screen recording audio unmuted",
       "• `.autodelete <on|off>` — Toggle auto-deleting your command messages",
       "• `.stopall` — Stop and reset every active feature at once",
       "• `.sbhelp` — Show this command list"
@@ -862,19 +848,6 @@
 
     if (cmd === ".sbhelp") {
       sendSbHelp(channelId);
-      deleteCommandIfEnabled(channelId, messageId);
-      return true;
-    }
-
-    if (cmd === ".recaudio") {
-      if (argLower === "off" || argLower === "false") {
-        forceRecordingAudio = false;
-        sendBotNotice(channelId, "iOS recording audio override turned **OFF**.");
-      } else {
-        forceRecordingAudio = true;
-        applyIosRecordingAudioFix();
-        sendBotNotice(channelId, "iOS recording audio override turned **ON**.");
-      }
       deleteCommandIfEnabled(channelId, messageId);
       return true;
     }
@@ -1351,7 +1324,6 @@
     try {
       isStarted = false;
       runStopAll(null);
-      forceRecordingAudio = false;
       seenMessageIds.clear();
       styledMessageIds.clear();
       reactedSelfIds.clear();
